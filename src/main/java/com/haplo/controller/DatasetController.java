@@ -51,22 +51,28 @@ public class DatasetController {
         }
 
         // 1. 定义保存路径 (你的 D 盘目录)
-        String uploadDir = "D:/haplo-data/uploads/";
+        String uploadDir = "/home/cui/uploads";
         File dir = new File(uploadDir);
         if (!dir.exists()) {
             dir.mkdirs(); // 如果文件夹不存在就创建它
         }
 
         try {
-            // 2. 保存文件到物理磁盘
             String originalFilename = file.getOriginalFilename();
-            String filePath = uploadDir + originalFilename;
-            file.transferTo(new File(filePath));
 
+            // 【关键修改】使用 (父目录, 文件名) 的构造方式
+            // Java 会自动处理中间的斜杠，不管你 parentPath 结尾有没有 /
+            File destFile = new File(dir, originalFilename);
+
+            // 保存文件
+            file.transferTo(destFile);
+
+            // 打印一下最终路径，方便调试
+            System.out.println("最终保存路径: " + destFile.getAbsolutePath());
             // 3. 将文件信息保存到数据库
             Dataset dataset = new Dataset();
             dataset.setDatasetName(originalFilename);
-            dataset.setFilePath(filePath);
+            dataset.setFilePath(destFile.getAbsolutePath());
             dataset.setStatus(0); // 0 代表待分析
             dataset.setUploadTime(LocalDateTime.now());
 
