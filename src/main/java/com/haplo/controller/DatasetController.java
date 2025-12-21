@@ -173,6 +173,8 @@ public class DatasetController {
             dataset.setFilePath(destFile.getAbsolutePath());
             dataset.setStatus(0); // 0 代表待分析
             dataset.setUploadTime(LocalDateTime.now());
+            dataset.setUserId(getCurrentUserId());
+            dataset.setIsPublic(0); // 【重要】默认上传都是私有的
 
             Dataset savedDataset = datasetRepository.save(dataset);
 
@@ -186,8 +188,22 @@ public class DatasetController {
     // 对应 GET /api/dataset/list
     @GetMapping("/list")
     public Result<List<Dataset>> list() {
-        List<Dataset> list = datasetRepository.findAll();
+        Long currentUserId = getCurrentUserId(); // 获取当前登录用户ID
+
+        // 调用刚才写的混合查询方法
+        List<Dataset> list = datasetRepository.findUserVisibleDatasets(currentUserId);
+
         return Result.success(list);
+    }
+
+    /**
+     * 【临时方法】获取当前登录用户ID
+     * 暂时返回固定值 1，用于测试数据库隔离逻辑
+     */
+    private Long getCurrentUserId() {
+        // 假设当前登录的是 ID 为 1 的用户
+        // 等你测试通了，再改成方案二的真实逻辑
+        return 1L;
     }
 
     // 简单的测试接口 (防止数据库没数据时 list 是空的看不出来)

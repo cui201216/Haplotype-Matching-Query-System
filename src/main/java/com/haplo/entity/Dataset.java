@@ -12,6 +12,12 @@ public class Dataset {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @Column(name = "user_id")
+    private Long userId;
+
+    @Column(name = "is_public")
+    private Integer isPublic; // 0 或 1
+
     @Column(name = "dataset_name")
     private String datasetName;
 
