@@ -3,14 +3,13 @@ package com.haplo.controller; // 1. 确保包名正确
 import com.haplo.common.Result;
 import com.haplo.entity.Dataset;
 import com.haplo.repository.DatasetRepository;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.*;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.time.LocalDateTime;
@@ -27,8 +26,227 @@ public class DatasetController {
     @Autowired
     private DatasetRepository datasetRepository;
 
-    private static final String CPP_EXE_PATH = "/home/cui/wmStats";
+    //private static final String CPP_EXE_PATH = "/home/cui/wmStats";
 
+    @Value("${haplo.tool.fspbwt-path}")
+    private String wmFspbwtPath;
+
+    @Value("${haplo.tool.stats-path}")
+    private String wmStatsPath;
+
+    @Value("${haplo.path.result-dir}")
+    private String resultDirect;
+
+    @Value("${haplo.path.upload-dir}")
+    private String uploadDir;
+
+    /**
+     * 执行 In-Panel (面板内) 模式查询
+     * 只需要指定长度 L，不需要上传 query 文件
+     */
+    @PostMapping("/{id}/run-query-in")
+    public Result<String> runInPanelQuery(
+            @PathVariable Long id,
+            @RequestParam(value = "length", defaultValue = "1800") Integer length
+    ) {
+        // 1. 获取参考面板
+        Dataset refDataset = datasetRepository.findById(id).orElse(null);
+        if (refDataset == null) return Result.error("参考面板不存在");
+
+        // 2. 准备目录 (使用注入的配置变量)
+        File dir = new File(resultDirect);
+        if (!dir.exists()) dir.mkdirs();
+
+        String timestamp = String.valueOf(System.currentTimeMillis());
+        // 结果文件名: in_result_时间戳.out
+        String resultFileName = "in_result_" + timestamp + ".out";
+        File resultDiskFile = new File(dir, resultFileName);
+
+        try {
+            // 3. 构造 C++ 命令
+            // 格式: ./wmFSPBWT -i panel.macs -m in -B 64 -f 2 -l 1800 -o result.out
+            List<String> command = new ArrayList<>();
+            command.add(wmFspbwtPath); // 使用注入的配置路径
+
+            command.add("-i"); command.add(refDataset.getFilePath()); // 参考面板
+            command.add("-o"); command.add(resultDiskFile.getAbsolutePath()); // 输出文件
+
+            command.add("-m"); command.add("in");  // 【关键】模式改为 in
+            command.add("-B"); command.add("64");
+            command.add("-f"); command.add("2");
+            command.add("-l"); command.add(String.valueOf(length));
+
+            System.out.println("执行面板内匹配: " + String.join(" ", command));
+
+            // 4. 执行命令
+            ProcessBuilder pb = new ProcessBuilder(command);
+            pb.directory(dir);
+            pb.redirectErrorStream(true);
+            Process process = pb.start();
+
+            // 记录日志
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    System.out.println("[C++ In-Panel]: " + line);
+                }
+            }
+
+            int exitCode = process.waitFor();
+            if (exitCode != 0) {
+                return Result.error("算法执行失败，错误码: " + exitCode);
+            }
+            // ====== 【核心修改部分】开始 ======
+            // 检查结果文件大小，如果是空的 (0字节)，手动写入提示信息
+            if (resultDiskFile.length() == 0) {
+                System.out.println("检测到结果文件为空 (可能无匹配结果)，写入默认提示...");
+                try (FileWriter writer = new FileWriter(resultDiskFile)) {
+                    writer.write("没有合适的匹配");
+                } catch (IOException e) {
+                    System.err.println("写入默认提示失败: " + e.getMessage());
+                }
+            }
+            // ====== 【核心修改部分】结束 ======
+            System.out.println("期待的结果文件绝对路径: " + resultDiskFile.getAbsolutePath());
+            System.out.println("结果文件存在吗: " + resultDiskFile.exists());
+
+            return Result.success(resultFileName);
+
+        } catch (Exception e) {
+            e.printStackTrace();
+            return Result.error("系统错误: " + e.getMessage());
+        }
+    }
+    /**
+     * 执行 Out-Panel 模式查询
+     * 参数：
+     * id: 参考面板(Reference)的ID
+     * queryFile: 用户上传的查询文件
+     * length: 查询长度 L (默认 1800)
+     */
+    @PostMapping("/{id}/run-query")
+    public Result<String> runQuery(
+            @PathVariable Long id,
+            @RequestParam("queryFile") MultipartFile queryFile,
+            @RequestParam(value = "length", defaultValue = "1800") Integer length
+    ) {
+        // 1. 获取参考面板信息 (作为 -i)
+        Dataset refDataset = datasetRepository.findById(id).orElse(null);
+        if (refDataset == null) return Result.error("参考面板不存在");
+
+        // 2. 准备目录
+        File resultDir = new File(resultDirect);
+        if (!resultDir.exists()) resultDir.mkdirs();
+
+        // 准备临时查询文件路径 (存 query.vcf)
+        String timestamp = String.valueOf(System.currentTimeMillis());
+        String queryFileName = "query_" + timestamp + "_" + queryFile.getOriginalFilename();
+        File queryDiskFile = new File(resultDir, queryFileName);
+
+        // 准备输出结果文件路径 (作为 -o)
+        // 结果文件名: result_时间戳.out
+        String resultFileName = "result_" + timestamp + ".out";
+        File resultDiskFile = new File(resultDir, resultFileName);
+
+        try {
+            // 3. 保存用户上传的 Query 文件
+            queryFile.transferTo(queryDiskFile);
+
+            // 4. 构造 C++ 命令
+            // 参考: ./wmFSPBWT -i panel.macs -m out -q query.macs -B 64 -f 2 -l 1800 -o result.out
+            List<String> command = new ArrayList<>();
+            command.add(wmFspbwtPath);
+
+            command.add("-i"); command.add(refDataset.getFilePath()); // 参考面板
+            command.add("-q"); command.add(queryDiskFile.getAbsolutePath()); // 查询文件
+            command.add("-o"); command.add(resultDiskFile.getAbsolutePath()); // 输出文件
+
+            command.add("-m"); command.add("out"); // 外部查询模式
+            command.add("-B"); command.add("64");  // 默认 64
+            command.add("-f"); command.add("2");   // 你要求的默认 2
+            command.add("-l"); command.add(String.valueOf(length)); // 查询长度
+
+            System.out.println("执行匹配命令: " + String.join(" ", command));
+
+            // 5. 执行命令
+            ProcessBuilder pb = new ProcessBuilder(command);
+            pb.directory(resultDir);
+            pb.redirectErrorStream(true); // 合并错误流
+            Process process = pb.start();
+
+            // 记录日志
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    System.out.println("[C++]: " + line);
+                }
+            }
+
+            int exitCode = process.waitFor();
+            if (exitCode != 0) {
+                return Result.error("匹配算法执行失败，错误码: " + exitCode);
+            }
+
+            // 6. 执行成功，返回生成的“结果文件名”，供前端下载
+            // 注意：不要返回绝对路径，只返回文件名即可，防止安全风险
+            return Result.success(resultFileName);
+
+        } catch (Exception e) {
+            e.printStackTrace();
+            return Result.error("系统错误: " + e.getMessage());
+        } finally {
+            // (可选) 删除上传的临时 query 文件，只保留 result 文件
+            if (queryDiskFile.exists()) queryDiskFile.delete();
+        }
+    }
+
+
+    /**
+     * 下载结果文件接口
+     */
+    @GetMapping("/download/result")
+    public void downloadResult(@RequestParam("fileName") String fileName, HttpServletResponse response) {
+
+
+
+// Java
+// 在 runInPanelQuery 中，在执行完 process.waitFor() 后打印文件路径和存在性
+
+        System.out.println("下载请求，fileName=" + fileName + "，resultDirect=" + resultDirect);
+        File file = new File(resultDirect, fileName);
+        System.out.println("尝试访问文件: " + file.getAbsolutePath() + "，exists=" + file.exists());
+
+
+        try {
+            // 安全检查：防止下载 ../../../etc/passwd 这种文件
+            if (fileName.contains("..") || fileName.contains("/")) {
+                response.setStatus(403);
+                return;
+            }
+
+            //File file = new File(resultDirect, fileName);
+            if (!file.exists()) {
+                response.setStatus(404);
+                return;
+            }
+
+            // 设置响应头，强制浏览器下载
+            response.setContentType("application/octet-stream");
+            response.setHeader("Content-Disposition", "attachment; filename=" + fileName);
+
+            // 流传输
+            try (FileInputStream fis = new FileInputStream(file);
+                 OutputStream os = response.getOutputStream()) {
+                byte[] buffer = new byte[4096];
+                int len;
+                while ((len = fis.read(buffer)) != -1) {
+                    os.write(buffer, 0, len);
+                }
+            }
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+    }
     // --- 新增：获取位点统计信息 ---
     @GetMapping("/{id}/stats")
     public Result<Map<String, Object>> getStats(@PathVariable Long id) {
@@ -49,7 +267,7 @@ public class DatasetController {
                 // 构造命令: ./wmFSPBWT -i input.vcf -s input.vcf.stats -B 64 ...
                 // 注意：这里的参数必须和你 C++ main 函数解析的参数一致
                 List<String> command = new ArrayList<>();
-                command.add(CPP_EXE_PATH);
+                command.add(wmStatsPath);
                 command.add("-i");
                 command.add(inputFilePath);
                 command.add("-s"); // 假设你的 C++ 支持 -s 指定统计输出文件
@@ -148,8 +366,7 @@ public class DatasetController {
             return Result.error("文件不能为空");
         }
 
-        // 1. 定义保存路径 (你的 D 盘目录)
-        String uploadDir = "/home/cui/uploads";
+
         File dir = new File(uploadDir);
         if (!dir.exists()) {
             dir.mkdirs(); // 如果文件夹不存在就创建它
