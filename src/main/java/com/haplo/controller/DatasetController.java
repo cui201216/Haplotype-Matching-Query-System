@@ -365,33 +365,43 @@ public class DatasetController {
         if (file.isEmpty()) {
             return Result.error("文件不能为空");
         }
+        //String originalFilename = file.getOriginalFilename(); // 用户看到的文件名，例如 "sample.vcf"
+        String rawFilename = file.getOriginalFilename();
+        // 2. ---【核心修改1：查重】---
+        // 调用 Repository 检查：是否有同名的公共文件，或者我自己已经上传过同名文件
+        Long currentUserId = getCurrentUserId();
+        boolean isDuplicate = datasetRepository.existsDuplicate(rawFilename, currentUserId);
 
-
+        if (isDuplicate) {
+            // 如果重复，直接拒绝，不再进行后续保存操作
+            return Result.error("上传失败：检测到文件已存在（与公共数据集重复，或您已上传过该文件）");
+        }
         File dir = new File(uploadDir);
         if (!dir.exists()) {
             dir.mkdirs(); // 如果文件夹不存在就创建它
         }
 
         try {
-            String originalFilename = file.getOriginalFilename();
-
-            // 【关键修改】使用 (父目录, 文件名) 的构造方式
-            // Java 会自动处理中间的斜杠，不管你 parentPath 结尾有没有 /
-            File destFile = new File(dir, originalFilename);
-
-            // 保存文件
+            String storageFileName = currentUserId + "_" + rawFilename;
+            File destFile = new File(dir, storageFileName);
             file.transferTo(destFile);
 
-            // 打印一下最终路径，方便调试
-            System.out.println("最终保存路径: " + destFile.getAbsolutePath());
-            // 3. 将文件信息保存到数据库
+            System.out.println("磁盘物理文件路径: " + destFile.getAbsolutePath());
+
+            // 4. 保存数据库记录
             Dataset dataset = new Dataset();
-            dataset.setDatasetName(originalFilename);
+
+            // 【关键点】：数据库里存给用户看名字，还是原文件名！
+            // 这样用户在列表里看到的还是 "sample.vcf"，而不是 "1_sample.vcf"
+            dataset.setDatasetName(rawFilename);
+
+            // 但是文件路径要存真实的磁盘路径
             dataset.setFilePath(destFile.getAbsolutePath());
-            dataset.setStatus(0); // 0 代表待分析
+
+            dataset.setStatus(0);
             dataset.setUploadTime(LocalDateTime.now());
-            dataset.setUserId(getCurrentUserId());
-            dataset.setIsPublic(0); // 【重要】默认上传都是私有的
+            dataset.setUserId(currentUserId);
+            dataset.setIsPublic(0); // 默认为私有
 
             Dataset savedDataset = datasetRepository.save(dataset);
 
