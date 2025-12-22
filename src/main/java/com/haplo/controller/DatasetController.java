@@ -402,6 +402,84 @@ public class DatasetController {
         }
     }
 
+    // ... 其他引用保持不变 ...
+
+    /**
+     * 删除数据集
+     * 权限规则：
+     * 1. root 用户：可以删除任何数据
+     * 2. 普通用户：
+     * - 只能删除自己的数据 (dataset.userId == currentUserId)
+     * - 不能删除公共数据 (dataset.isPublic == 1)
+     */
+    @DeleteMapping("/{id}")
+    public Result<String> deleteDataset(@PathVariable Long id) {
+        // 1. 获取当前登录用户信息 (模拟逻辑，实际应从 Token/Session 获取)
+        Long currentUserId = getCurrentUserId();
+        String currentUsername = getCurrentUsername(); // 需要你需要新增这个方法模拟获取用户名
+
+        // 2. 查找数据集
+        Dataset dataset = datasetRepository.findById(id).orElse(null);
+        if (dataset == null) {
+            return Result.error("数据集不存在");
+        }
+
+        // 3. --- 核心权限校验逻辑 ---
+
+        // 判断是否是超级管理员 (假设用户名是 "root" 或者 ID 是 0)
+        boolean isRoot = "root".equals(currentUsername);
+
+        if (isRoot) {
+            //如果是 root，拥有最高权限，直接放行，不做后续检查
+        } else {
+            // --- 普通用户检查 ---
+
+            // A. 检查是否是公共数据集
+            if (dataset.getIsPublic() != null && dataset.getIsPublic() == 1) {
+                return Result.error("权限不足：无法删除公共数据集");
+            }
+
+            // B. 检查是否是自己的数据
+            if (!dataset.getUserId().equals(currentUserId)) {
+                return Result.error("权限不足：只能删除自己上传的数据集");
+            }
+        }
+
+        // 4. --- 执行删除操作 ---
+
+        try {
+            // A. 删除物理文件 (清理磁盘空间)
+            File file = new File(dataset.getFilePath());
+            if (file.exists()) {
+                boolean deleted = file.delete();
+                System.out.println("物理文件删除状态: " + deleted);
+            }
+
+            // B. (可选) 删除关联的 .stats 统计文件
+            File statsFile = new File(dataset.getFilePath() + ".stats");
+            if (statsFile.exists()) {
+                statsFile.delete();
+            }
+
+            // C. 删除数据库记录
+            datasetRepository.delete(dataset);
+
+            return Result.success("删除成功");
+
+        } catch (Exception e) {
+            e.printStackTrace();
+            return Result.error("删除失败: " + e.getMessage());
+        }
+    }
+
+    // --- 模拟获取当前用户名的方法 ---
+    private String getCurrentUsername() {
+        // TODO: 实际项目中这里应该解析 Token 获取 username
+        // 这里为了测试，你可以根据需要返回 "root" 或 "user"
+        //return "user"; // 测试普通用户
+         return "root"; // 测试管理员
+    }
+
     // 对应 GET /api/dataset/list
     @GetMapping("/list")
     public Result<List<Dataset>> list() {
