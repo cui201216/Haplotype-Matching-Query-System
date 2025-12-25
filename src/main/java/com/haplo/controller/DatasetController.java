@@ -276,7 +276,7 @@ public class DatasetController {
                 System.out.println("正在执行 C++ 命令: " + String.join(" ", command));
 
                 ProcessBuilder pb = new ProcessBuilder(command);
-                pb.directory(new File("/home/cui/uploads/")); // 设置工作目录
+                pb.directory(new File(uploadDir)); // 设置工作目录
                 pb.redirectErrorStream(true); // 合并错误流到输出流，方便调试
 
                 Process process = pb.start();
